@@ -2431,3 +2431,69 @@ The last packet sent successfully to the server was 0 milliseconds ago. The driv
 2026-11-26T14:08:29.200 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
 2026-11-26T14:08:51.750 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
 2026-11-26T14:10:08.697 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T17:46:53.693 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-11-26T17:47:51.701 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T17:52:01.717 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T17:52:18.491 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T18:00:59.457 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T18:01:03.522 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T18:02:24.787 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-11-26T18:03:18.688 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-11-26T18:03:47.348 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T18:03:51.066 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T18:11:22.296 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T18:11:26.744 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T18:12:40.991 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T18:12:44.623 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-11-26T18:16:54.209 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-26T18:17:15.738 - INFO - Usuario válido: victor luis hernandez | Empresa: 1
+2026-11-29T12:49:39.684 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-11-29T12:49:54.304 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-01T15:30:47.756 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-01T15:31:08.531 - ERROR - Intento de login fallido: efren92@gmail.com | Empresa: 22 - 
+2026-12-01T15:31:15.064 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T01:34:30.021 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:35:06.495 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:35:06.499 - ERROR - Intento de login fallido: efren@gmail.com | Empresa: 22 - 
+2026-12-08T01:35:46.232 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:35:46.234 - ERROR - Intento de login fallido: efren@gmail.com | Empresa: 22 - 
+2026-12-08T01:37:06.395 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:38:07.872 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:38:07.876 - ERROR - Intento de login fallido: efren@gmail.com | Empresa: 22 - 
+2026-12-08T01:38:41.912 - ERROR - Error al inicializar pool HikariCP - Failed to initialize pool: Communications link failure
+
+The last packet sent successfully to the server was 0 milliseconds ago. The driver has not received any packets from the server.
+2026-12-08T01:38:41.918 - ERROR - Intento de login fallido: efren@gmail.com | Empresa: 22 - 
+2026-12-08T01:41:12.926 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T01:41:13.103 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:08:24.159 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T02:08:28.637 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:20:32.998 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T02:20:38.823 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:38:17.316 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T02:38:22.102 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:45:48.243 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:47:20.860 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:48:12.436 - INFO - Usuario válido: Efren Rodriguez | Empresa: 22
+2026-12-08T02:49:42.362 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T02:50:04.010 - INFO - Usuario válido: victor luis hernandez | Empresa: 1
+2026-12-08T02:57:44.564 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T02:57:50.950 - INFO - Usuario válido: victor luis hernandez | Empresa: 1
+2026-12-08T03:04:45.568 - INFO - Pool HikariCP inicializado correctamente. Entorno: prod
+2026-12-08T03:04:50.299 - INFO - Usuario válido: victor luis hernandez | Empresa: 1

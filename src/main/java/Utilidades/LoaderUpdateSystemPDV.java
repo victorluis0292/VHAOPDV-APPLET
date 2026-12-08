@@ -95,6 +95,21 @@ public class LoaderUpdateSystemPDV extends JDialog {
     public void mostrar() {
         SwingUtilities.invokeLater(() -> setVisible(true));
     }
+    
+            /** Texto pequeño bajo el mensaje (ej. "Procesando 12 / 300"). */
+        public void setDetalle(String texto) {
+            SwingUtilities.invokeLater(() -> lblDetalle.setText(texto));
+        }
+
+        /** Avance por conteo (filas), no por MB. */
+        public void setProgresoConteo(int actual, int total) {
+            SwingUtilities.invokeLater(() -> {
+                if (total <= 0) { barra.setIndeterminate(true); return; }
+                barra.setIndeterminate(false);
+                barra.setValue(actual * 100 / total);
+                lblDetalle.setText("Procesando " + actual + " / " + total);
+            });
+        }
 
     /** Cierra el loader de forma segura desde el hilo de Swing. */
     public void cerrar() {

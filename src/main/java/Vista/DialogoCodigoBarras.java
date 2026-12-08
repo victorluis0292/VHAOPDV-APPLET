@@ -7,6 +7,13 @@ import com.google.zxing.MultiFormatWriter;
 import com.google.zxing.common.BitMatrix;
 
 import javax.print.PrintService;
+import javax.print.attribute.HashPrintRequestAttributeSet;
+import javax.print.attribute.PrintRequestAttributeSet;
+import javax.print.attribute.standard.Media;
+import javax.print.attribute.standard.MediaPrintableArea;
+import javax.print.attribute.standard.MediaSize;
+import javax.print.attribute.standard.MediaSizeName;
+import javax.print.attribute.standard.OrientationRequested;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
@@ -17,28 +24,49 @@ import java.awt.print.Paper;
 import java.awt.print.Printable;
 import java.awt.print.PrinterJob;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.prefs.Preferences;
+import java.util.regex.Pattern;
 
 public class DialogoCodigoBarras extends JDialog {
 
     private static final double MM_A_PT = 72.0 / 25.4;
+
+    // Las llaves llevan "_v2" porque el orden de los perfiles cambió (se reinician los tamaños guardados una vez)
     private static final String PREF_IMPRESORA = "impresora_etiquetas";
-    private static final String PREF_PERFIL = "etiqueta_perfil";
+    private static final String PREF_PERFIL = "etiqueta_perfil_v2";
     private static final String PREF_ANCHO = "etiqueta_ancho";
     private static final String PREF_ALTO = "etiqueta_alto";
+
+    private static final String NOMBRE_AUTO = "Tamaño del driver (automático)";
+    private static final String NOMBRE_ROLLO = "Rollo 58 mm (pruebas)";
+
+    // Tamaño de la etiqueta que trae la PM260 de fábrica
+    private static final double PM260_ANCHO_MM = 40;
+    private static final double PM260_ALTO_MM = 30;
 
     private static class Perfil {
         final String nombre;
         final double anchoMm, altoMm, margenMm;
         final boolean personalizado;
+        final boolean rollo;   // true = ticket continuo (POS-58): no se le pide papel al driver
+        final boolean auto;    // true = usa el tamaño de papel que tenga configurado el driver
 
-        Perfil(String nombre, double anchoMm, double altoMm, double margenMm, boolean personalizado) {
+        Perfil(String nombre, double anchoMm, double altoMm, double margenMm,
+               boolean personalizado, boolean rollo, boolean auto) {
             this.nombre = nombre;
             this.anchoMm = anchoMm;
             this.altoMm = altoMm;
             this.margenMm = margenMm;
             this.personalizado = personalizado;
+            this.rollo = rollo;
+            this.auto = auto;
         }
 
         @Override
@@ -46,11 +74,12 @@ public class DialogoCodigoBarras extends JDialog {
     }
 
     private static final Perfil[] PERFILES = {
-        new Perfil("Rollo 58 mm (pruebas)", 58, 32, 5, false),
-        new Perfil("Etiqueta 50 x 30 mm", 50, 30, 2, false),
-        new Perfil("Etiqueta 40 x 30 mm", 40, 30, 2, false),
-        new Perfil("Etiqueta 50 x 25 mm", 50, 25, 2, false),
-        new Perfil("Personalizado...", 40, 30, 2, true)
+        new Perfil(NOMBRE_AUTO, 40, 30, 2, false, false, true),   // las medidas son solo de respaldo
+        new Perfil(NOMBRE_ROLLO, 58, 32, 5, false, true, false),
+        new Perfil("Etiqueta 50 x 30 mm", 50, 30, 2, false, false, false),
+        new Perfil("Etiqueta 40 x 30 mm", 40, 30, 2, false, false, false),
+        new Perfil("Etiqueta 50 x 25 mm", 50, 25, 2, false, false, false),
+        new Perfil("Personalizado...", 40, 30, 2, true, false, false)
     };
 
     private final Preferences prefs = Preferences.userNodeForPackage(DialogoCodigoBarras.class);
@@ -60,6 +89,21 @@ public class DialogoCodigoBarras extends JDialog {
     private boolean esEan;
     private String errorCodigo;
 
+    private final Map<String, PrintService> serviciosPorNombre = new HashMap<>();
+    private final Map<String, double[]> tamanoDriverCache = new HashMap<>();
+    private final Set<String> lecturasPendientes = new HashSet<>();   // impresoras que se están consultando
+    private final Set<String> lecturasLentas = new HashSet<>();       // no respondieron en 4 segundos
+
+    // Las consultas al driver se hacen fuera del hilo de la interfaz: una impresora apagada o desconectada
+    // puede tardar bastante en responder y no debe congelar el diálogo.
+    private static final ExecutorService LECTOR_PAPEL = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "lector-papel-driver");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private JButton btnImprimir;
+
     private final JComboBox<String> cbxImpresora = new JComboBox<>();
     private final JComboBox<Perfil> cbxTamano = new JComboBox<>(PERFILES);
     private final JSpinner spAncho = new JSpinner(new SpinnerNumberModel(40.0, 15.0, 200.0, 1.0));
@@ -68,6 +112,7 @@ public class DialogoCodigoBarras extends JDialog {
     private final JCheckBox chkPrecio = new JCheckBox("Incluir precio en la etiqueta", true);
     private final JCheckBox chkRecordar = new JCheckBox("Recordar impresora y tamaño", true);
     private final JLabel lblAviso = new JLabel(" ");
+    private final JLabel lblDriver = new JLabel(" ");
     private final JLabel lblMedidas = etiqueta("Medidas (mm):", 13, true);
     private final JPanel panelMedidas = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
     private final PanelEtiqueta panelEtiqueta = new PanelEtiqueta();
@@ -81,7 +126,7 @@ public class DialogoCodigoBarras extends JDialog {
         generarMatriz();
         cargarImpresoras();
         cargarPreferenciasTamano();
-        
+
         estilizarSpinner(spCopias, 80);
         estilizarSpinner(spAncho, 75);
         estilizarSpinner(spAlto, 75);
@@ -107,6 +152,7 @@ public class DialogoCodigoBarras extends JDialog {
         chkPrecio.setOpaque(false);
         chkRecordar.setOpaque(false);
         lblAviso.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        lblDriver.setFont(new Font("Segoe UI", Font.PLAIN, 12));
 
         JPanel opciones = new JPanel(new GridBagLayout());
         opciones.setOpaque(false);
@@ -135,6 +181,8 @@ public class DialogoCodigoBarras extends JDialog {
         g.gridx = 1; g.gridy = f; opciones.add(chkRecordar, g);
         f++;
         g.gridx = 0; g.gridy = f; g.gridwidth = 2; opciones.add(lblAviso, g);
+        f++;
+        g.gridx = 0; g.gridy = f; g.gridwidth = 2; opciones.add(lblDriver, g);
 
         JPanel centro = new JPanel(new BorderLayout(0, 8));
         centro.setOpaque(false);
@@ -145,7 +193,7 @@ public class DialogoCodigoBarras extends JDialog {
 
         // --- Botones ---
         JButton btnCancelar = new JButton("Cancelar");
-        JButton btnImprimir = new JButton("Imprimir");
+        btnImprimir = new JButton("Imprimir");
         Estilos.estiloBotonAzul(btnCancelar);
         Estilos.estiloBotonAzul(btnImprimir);
         btnImprimir.setEnabled(matriz != null && cbxImpresora.isEnabled());
@@ -159,13 +207,20 @@ public class DialogoCodigoBarras extends JDialog {
         add(sur, BorderLayout.SOUTH);
 
         // --- Eventos de actualización ---
+        // Al cambiar de impresora se elige el tamaño que le corresponde (PM260 -> automático, POS-58 -> rollo)
+        aplicarPerfilSugerido();
+        cbxImpresora.addActionListener(e -> {
+            aplicarPerfilSugerido();
+            refrescar();
+        });
+
         cbxTamano.addActionListener(e -> refrescar());
         spAncho.addChangeListener(e -> refrescar());
         spAlto.addChangeListener(e -> refrescar());
         chkPrecio.addActionListener(e -> refrescar());
         refrescar();
 
-        setSize(540, 700);
+        setSize(540, 720);
         setLocationRelativeTo(owner);
     }
 
@@ -203,7 +258,8 @@ public class DialogoCodigoBarras extends JDialog {
         g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
         g2.setColor(Color.BLACK);
 
-        FontRenderContext frc = g2.getFontRenderContext();
+        // Mismo medidor para vista previa e impresión: así parten el texto igual
+        FontRenderContext frc = new FontRenderContext(null, true, true);
         double x0 = margen;
         double ancho = w - 2 * margen;
         double alto = h - 2 * margen;
@@ -211,13 +267,29 @@ public class DialogoCodigoBarras extends JDialog {
 
         float tamNombre = (float) Math.max(7, Math.min(13, alto * 0.17));
         float tamPie = (float) Math.max(8, Math.min(12, alto * 0.15));
-        Font fNombre = new Font("SansSerif", Font.BOLD, 10).deriveFont(tamNombre);
         Font fPie = new Font("Monospaced", Font.PLAIN, 10).deriveFont(tamPie);
         Font fPrecio = new Font("SansSerif", Font.BOLD, 10).deriveFont(tamPie + 2);
 
-        // Nombre (1 o 2 líneas)
-        int maxLineas = alto >= 66 ? 2 : 1;
-        List<String> lineas = partirTexto(nombre, fNombre, frc, ancho, maxLineas);
+        // Nombre: reduce la letra hasta que quepa en 2 líneas sin partir palabras
+        double altoMaxNombre = alto * 0.42;   // el resto es para barras y pie
+        Font fNombre;
+        List<String> lineas;
+        while (true) {
+            fNombre = new Font("SansSerif", Font.BOLD, 10).deriveFont(tamNombre);
+            lineas = partirTexto(nombre, fNombre, frc, ancho, Integer.MAX_VALUE);
+
+            boolean palabrasCaben = true;
+            for (String palabra : nombre.trim().split("\\s+")) {
+                if (anchoTexto(palabra, fNombre, frc) > ancho) palabrasCaben = false;
+            }
+            double altoNombre = lineas.size() * fNombre.getLineMetrics("Ag", frc).getHeight();
+
+            if ((palabrasCaben && lineas.size() <= 2 && altoNombre <= altoMaxNombre) || tamNombre <= 7f) break;
+            tamNombre = Math.max(7f, tamNombre - 0.5f);
+        }
+        // Solo si ni con la letra mínima cabe, se recorta con "..."
+        lineas = partirTexto(nombre, fNombre, frc, ancho, 2);
+
         g2.setFont(fNombre);
         for (String linea : lineas) {
             java.awt.font.LineMetrics lm = fNombre.getLineMetrics(linea, frc);
@@ -346,11 +418,12 @@ public class DialogoCodigoBarras extends JDialog {
         lblMedidas.setVisible(custom);
         panelMedidas.setVisible(custom);
 
+        Perfil p = perfilActual();
+
         if (matriz == null) {
             lblAviso.setForeground(new Color(180, 0, 0));
             lblAviso.setText("No se pudo generar el código: " + errorCodigo);
         } else {
-            Perfil p = perfilActual();
             double mod = (p.anchoMm - 2 * p.margenMm) / matriz.getWidth();
             String formato = esEan ? "EAN-13" : "Code 128";
             String medida = String.format("%.2f", mod);
@@ -362,7 +435,48 @@ public class DialogoCodigoBarras extends JDialog {
                 lblAviso.setText(formato + " - barras muy finas (" + medida + " mm). Usa una etiqueta más ancha.");
             }
         }
+
+        actualizarAvisoDriver();
         panelEtiqueta.repaint();
+    }
+
+    /** Muestra el papel que tiene el driver y avisa si la PM260 no está en 40 x 30 mm. */
+    private void actualizarAvisoDriver() {
+        Perfil sel = perfilSeleccionado();
+        String imp = (String) cbxImpresora.getSelectedItem();
+        double[] t = (imp != null && cbxImpresora.isEnabled()) ? tamanoDriverMm(servicioSeleccionado()) : null;
+
+        if (sel.rollo || imp == null || !cbxImpresora.isEnabled()) {
+            lblDriver.setText(" ");
+            return;
+        }
+
+        if (t == null) {
+            if (lecturasLentas.contains(imp)) {
+                lblDriver.setForeground(new Color(200, 110, 0));
+                lblDriver.setText("<html><body style='width:430px'>La impresora no responde (¿apagada o desconectada?). "
+                        + "No se pudo leer el papel del driver.</body></html>");
+            } else if (lecturasPendientes.contains(imp)) {
+                lblDriver.setForeground(new Color(90, 90, 90));
+                lblDriver.setText("Leyendo papel del driver...");
+            } else {
+                lblDriver.setText(" ");   // el driver no informó su papel
+            }
+            return;
+        }
+
+        String texto = "Papel del driver: " + fmtMm(t[0]) + " x " + fmtMm(t[1]) + " mm";
+        boolean esPm260 = imp.toLowerCase().contains("pm260");
+
+        if (esPm260 && !coincide(t[0], t[1], PM260_ANCHO_MM, PM260_ALTO_MM)) {
+            lblDriver.setForeground(new Color(200, 110, 0));
+            lblDriver.setText("<html><body style='width:430px'>" + texto
+                    + ". Las etiquetas de la PM260 miden 40 x 30 mm: cambia el papel en "
+                    + "Preferencias de impresión de la impresora (pestaña Page Setup).</body></html>");
+        } else {
+            lblDriver.setForeground(new Color(90, 90, 90));
+            lblDriver.setText(texto);
+        }
     }
 
     private Perfil perfilSeleccionado() {
@@ -372,11 +486,19 @@ public class DialogoCodigoBarras extends JDialog {
 
     private Perfil perfilActual() {
         Perfil p = perfilSeleccionado();
+
+        if (p.auto) {
+            double[] t = tamanoDriverMm(servicioSeleccionado());
+            double w = t != null ? t[0] : p.anchoMm;
+            double h = t != null ? t[1] : p.altoMm;
+            return new Perfil("Driver", w, h, p.margenMm, false, false, true);
+        }
+
         if (!p.personalizado) return p;
         return new Perfil("Personalizado",
                 ((Number) spAncho.getValue()).doubleValue(),
                 ((Number) spAlto.getValue()).doubleValue(),
-                p.margenMm, true);
+                p.margenMm, true, false, false);
     }
 
     // ============================================================
@@ -390,7 +512,10 @@ public class DialogoCodigoBarras extends JDialog {
             cbxImpresora.setEnabled(false);
             return;
         }
-        for (PrintService s : servicios) cbxImpresora.addItem(s.getName());
+        for (PrintService s : servicios) {
+            cbxImpresora.addItem(s.getName());
+            serviciosPorNombre.put(s.getName(), s);
+        }
         String guardada = prefs.get(PREF_IMPRESORA, null);
         if (guardada != null) cbxImpresora.setSelectedItem(guardada);
     }
@@ -401,18 +526,186 @@ public class DialogoCodigoBarras extends JDialog {
         spAncho.setValue(prefs.getDouble(PREF_ANCHO, 40.0));
         spAlto.setValue(prefs.getDouble(PREF_ALTO, 30.0));
     }
-    private void estilizarSpinner(JSpinner spinner, int ancho) {
-    spinner.setPreferredSize(new Dimension(ancho, 32));
-    JTextField campo = ((JSpinner.DefaultEditor) spinner.getEditor()).getTextField();
-    campo.setFont(new Font("Segoe UI", Font.BOLD, 16));
-    campo.setHorizontalAlignment(JTextField.CENTER);
+
+    /** Clave de preferencias por impresora (hash para no pasar el límite de 80 caracteres de las llaves). */
+    private static String clavePerfilImpresora(String impresora) {
+        return PREF_PERFIL + "_" + Integer.toHexString(impresora.hashCode());
     }
+
+    private static int indiceDe(String nombrePerfil) {
+        for (int i = 0; i < PERFILES.length; i++) {
+            if (PERFILES[i].nombre.equals(nombrePerfil)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Elige el tamaño que le corresponde a la impresora seleccionada.
+     * 1) Si el usuario ya guardó un tamaño para ESTA impresora, se respeta.
+     * 2) Si no, se sugiere según el modelo: PM260 -> tamaño del driver, POS-58 -> rollo 58 mm.
+     * 3) Cualquier otra impresora se queda como está.
+     */
+    private void aplicarPerfilSugerido() {
+        String imp = (String) cbxImpresora.getSelectedItem();
+        if (imp == null || !cbxImpresora.isEnabled()) return;
+
+        int idx = prefs.getInt(clavePerfilImpresora(imp), -1);
+        if (idx < 0 || idx >= PERFILES.length) {
+            String n = imp.toLowerCase();
+            idx = -1;
+            if (n.contains("pm260")) {
+                idx = indiceDe(NOMBRE_AUTO);
+            } else if (n.contains("pos-58") || n.contains("pos58")) {
+                idx = indiceDe(NOMBRE_ROLLO);
+            }
+        }
+        if (idx >= 0) cbxTamano.setSelectedIndex(idx);
+    }
+
+    private void estilizarSpinner(JSpinner spinner, int ancho) {
+        spinner.setPreferredSize(new Dimension(ancho, 32));
+        JTextField campo = ((JSpinner.DefaultEditor) spinner.getEditor()).getTextField();
+        campo.setFont(new Font("Segoe UI", Font.BOLD, 16));
+        campo.setHorizontalAlignment(JTextField.CENTER);
+    }
+
     private PrintService servicioSeleccionado() {
         String sel = (String) cbxImpresora.getSelectedItem();
-        for (PrintService s : ImpresorasUtil.listar()) {
-            if (s.getName().equals(sel)) return s;
+        if (sel == null) return null;
+        PrintService s = serviciosPorNombre.get(sel);
+        if (s != null) return s;
+        for (PrintService x : ImpresorasUtil.listar()) {
+            if (x.getName().equals(sel)) return x;
         }
         return null;
+    }
+
+    // ============================================================
+    // TAMAÑO DE PAPEL QUE TIENE EL DRIVER
+    // ============================================================
+
+    /**
+     * Papel predeterminado del driver en mm {ancho, alto}. NO bloquea: si todavía no se conoce devuelve null,
+     * lanza la consulta en segundo plano y, cuando termina, vuelve a refrescar el diálogo.
+     */
+    private double[] tamanoDriverMm(PrintService s) {
+        if (s == null) return null;
+        final String clave = s.getName();
+        if (tamanoDriverCache.containsKey(clave)) return tamanoDriverCache.get(clave);
+
+        if (lecturasPendientes.add(clave)) {
+            LECTOR_PAPEL.submit(() -> {
+                double[] r = leerPapelDriver(s);   // puede tardar si la impresora está apagada o desconectada
+                SwingUtilities.invokeLater(() -> {
+                    tamanoDriverCache.put(clave, r);
+                    lecturasPendientes.remove(clave);
+                    lecturasLentas.remove(clave);
+                    refrescar();
+                });
+            });
+
+            // Si no responde en 4 s se avisa en pantalla (la consulta sigue en segundo plano)
+            Timer aviso = new Timer(4000, e -> {
+                if (lecturasPendientes.contains(clave)) {
+                    lecturasLentas.add(clave);
+                    refrescar();
+                }
+            });
+            aviso.setRepeats(false);
+            aviso.start();
+        }
+        return null;
+    }
+
+    /** Consulta bloqueante al driver: solo se llama desde el hilo de fondo. */
+    private static double[] leerPapelDriver(PrintService s) {
+        try {
+            PrinterJob job = PrinterJob.getPrinterJob();
+            job.setPrintService(s);
+            Paper paper = job.defaultPage().getPaper();
+            double w = paper.getWidth() / MM_A_PT;
+            double h = paper.getHeight() / MM_A_PT;
+            if (w >= 10 && h >= 10) return new double[]{w, h};
+        } catch (Exception ex) {
+            System.out.println("[Etiquetas] No se pudo leer el papel del driver de '" + s.getName() + "': " + ex.getMessage());
+        }
+        return null;
+    }
+
+    private static boolean coincide(double w, double h, double aw, double ah) {
+        return (Math.abs(w - aw) <= 1 && Math.abs(h - ah) <= 1)
+            || (Math.abs(w - ah) <= 1 && Math.abs(h - aw) <= 1);
+    }
+
+    private static String fmtMm(double v) {
+        return Math.abs(v - Math.round(v)) < 0.15 ? String.valueOf(Math.round(v)) : String.format("%.1f", v);
+    }
+
+    // ============================================================
+    // PAPEL PEDIDO AL DRIVER (solo perfiles de etiqueta fijos; nunca el rollo POS-58 ni el automático)
+    // ============================================================
+
+    /** Busca entre los papeles que ofrece el driver uno que mida ancho x alto (en cualquier orientación). */
+    private static MediaSizeName buscarPapelDriver(PrintService s, double wMm, double hMm) {
+        Object v = s.getSupportedAttributeValues(Media.class, null, null);
+        if (!(v instanceof Media[])) return null;
+
+        int w = (int) Math.round(wMm);
+        int h = (int) Math.round(hMm);
+        // Acepta nombres como "40x30mm", "40 x 30 mm", "30x40"
+        Pattern pat = Pattern.compile("(^|\\D)(" + w + "[x\\u00d7]" + h + "|" + h + "[x\\u00d7]" + w + ")(\\D|$)");
+
+        for (Media m : (Media[]) v) {
+            if (!(m instanceof MediaSizeName)) continue;
+            MediaSizeName n = (MediaSizeName) m;
+
+            MediaSize ms = MediaSize.getMediaSizeForName(n);
+            if (ms != null) {
+                double x = ms.getX(MediaSize.MM), y = ms.getY(MediaSize.MM);
+                if (coincide(x, y, wMm, hMm)) return n;
+            }
+            // Muchos drivers de etiquetas solo exponen el nombre del papel
+            String nombrePapel = n.toString().toLowerCase().replace(" ", "");
+            if (pat.matcher(nombrePapel).find()) return n;
+        }
+        return null;
+    }
+
+    /** Imprime en consola los papeles que ofrece el driver (diagnóstico cuando no se encuentra el de la etiqueta). */
+    private static void listarPapelesEnConsola(PrintService s) {
+        System.out.println("[Etiquetas] Papeles que ofrece el driver de '" + s.getName() + "':");
+        Object v = s.getSupportedAttributeValues(Media.class, null, null);
+        if (v instanceof Media[]) {
+            for (Media m : (Media[]) v) System.out.println("   - " + m);
+        } else {
+            System.out.println("   (el driver no expone una lista de papeles)");
+        }
+    }
+
+    /**
+     * Atributos de impresión.
+     * - Rollo (POS-58) y "Tamaño del driver": vacíos, no se le pide nada al driver.
+     * - Etiquetas de tamaño fijo: se pide al driver el papel de ese tamaño.
+     */
+    private PrintRequestAttributeSet atributosImpresion(PrintService servicio, Perfil p) {
+        PrintRequestAttributeSet attrs = new HashPrintRequestAttributeSet();
+        if (p.rollo || p.auto) return attrs;
+
+        attrs.add(OrientationRequested.PORTRAIT);
+
+        MediaSizeName papel = buscarPapelDriver(servicio, p.anchoMm, p.altoMm);
+        if (papel != null) {
+            attrs.add(papel);
+        } else {
+            listarPapelesEnConsola(servicio);
+        }
+
+        MediaPrintableArea area = new MediaPrintableArea(0, 0,
+                (float) p.anchoMm, (float) p.altoMm, MediaPrintableArea.MM);
+        if (servicio.isAttributeValueSupported(area, null, attrs)) {
+            attrs.add(area);
+        }
+        return attrs;
     }
 
     // ============================================================
@@ -429,6 +722,7 @@ public class DialogoCodigoBarras extends JDialog {
         if (chkRecordar.isSelected()) {
             prefs.put(PREF_IMPRESORA, servicio.getName());
             prefs.putInt(PREF_PERFIL, cbxTamano.getSelectedIndex());
+            prefs.putInt(clavePerfilImpresora(servicio.getName()), cbxTamano.getSelectedIndex());
             prefs.putDouble(PREF_ANCHO, ((Number) spAncho.getValue()).doubleValue());
             prefs.putDouble(PREF_ALTO, ((Number) spAlto.getValue()).doubleValue());
         }
@@ -441,8 +735,13 @@ public class DialogoCodigoBarras extends JDialog {
         final double hPt = perfil.altoMm * MM_A_PT;
         final double margenPt = perfil.margenMm * MM_A_PT;
 
+        btnImprimir.setEnabled(false);
+        btnImprimir.setText("Imprimiendo...");
+
         new Thread(() -> {
             try {
+                final PrintRequestAttributeSet attrs = atributosImpresion(servicio, perfil);
+
                 Paper paper = new Paper();
                 paper.setSize(wPt, hPt);
                 paper.setImageableArea(0, 0, wPt, hPt);
@@ -463,16 +762,19 @@ public class DialogoCodigoBarras extends JDialog {
                     PrinterJob job = PrinterJob.getPrinterJob();
                     job.setPrintService(servicio);
                     job.setPrintable(printable, pf);
-                    job.print();
+                    job.print(attrs);
                 }
                 SwingUtilities.invokeLater(() -> {
                     JOptionPane.showMessageDialog(this, "Etiqueta enviada a " + servicio.getName());
                     dispose();
                 });
             } catch (Exception ex) {
-                SwingUtilities.invokeLater(() ->
-                        JOptionPane.showMessageDialog(this, "Error al imprimir: " + ex.getMessage(),
-                                "Error", JOptionPane.ERROR_MESSAGE));
+                SwingUtilities.invokeLater(() -> {
+                    btnImprimir.setText("Imprimir");
+                    btnImprimir.setEnabled(matriz != null && cbxImpresora.isEnabled());
+                    JOptionPane.showMessageDialog(this, "Error al imprimir: " + ex.getMessage(),
+                            "Error", JOptionPane.ERROR_MESSAGE);
+                });
             }
         }).start();
     }

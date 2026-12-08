@@ -710,127 +710,392 @@ private void cargarProductoEnFormulario(int filaReal) {
     // ============================================================
     // IMPORTAR: PROCESAR FILAS
     // ============================================================
+    private static class ResumenImportacion {
+    int nuevos, actualizados, sinCambios, omitidos;
+    final StringBuilder detalleOmitidos = new StringBuilder();
+}
+private ResumenImportacion procesarImportacion(
+        List<Utilidades.ImportadorExcel.FilaImportada> filas,
+        java.util.function.BiConsumer<Integer, Integer> progreso) {
 
-    private void procesarImportacion(List<Utilidades.ImportadorExcel.FilaImportada> filas) {
+    ResumenImportacion r = new ResumenImportacion();
 
-        List<Productos> existentes = proDao.ListarProductos(idEmpresa);
-        Map<String, Productos> existentesPorCodigo = new HashMap<>();
+    // --- Existentes por código ---
+    List<Productos> existentes = proDao.ListarProductos(idEmpresa);
+    Map<String, Productos> existentesPorCodigo = new HashMap<>();
+    if (existentes != null) {
+        for (Productos p : existentes) {
+            if (p.getCodigo() == null || p.getCodigo().trim().isEmpty()) {
+                Utilidades.LogUtil.info("Producto existente sin código válido, id=" + p.getId() + " — se ignora en el mapeo");
+                continue;
+            }
+            existentesPorCodigo.put(p.getCodigo().trim().toUpperCase(), p);
+        }
+    }
 
-        if (existentes != null) {
-            for (Productos p : existentes) {
-                if (p.getCodigo() == null || p.getCodigo().trim().isEmpty()) {
-                    Utilidades.LogUtil.info("Producto existente sin código válido, id=" + p.getId() + " — se ignora en el mapeo");
+    // --- Cachés de categorías y proveedores (sin tocar la UI) ---
+    Map<String, Integer> categoriasPorNombre = new HashMap<>();
+    Map<Integer, String> categoriasPorId = new HashMap<>();
+    List<Categoria> cats = categoriaDao.listarPorEmpresa(idEmpresa);
+    if (cats != null) {
+        for (Categoria c : cats) {
+            categoriasPorNombre.put(c.getNombre().trim().toUpperCase(), c.getIdCategoria());
+            categoriasPorId.put(c.getIdCategoria(), c.getNombre());
+        }
+    }
+
+    Map<String, Combo> proveedoresPorNombre = new HashMap<>();
+    List<Proveedor> provs = proveedorDao.ListarProveedorPorEmpresa(idEmpresa);
+    if (provs != null) {
+        for (Proveedor p : provs) {
+            proveedoresPorNombre.put(p.getNombre().trim().toUpperCase(), new Combo(p.getId(), p.getNombre()));
+        }
+    }
+
+    int total = filas.size();
+    int actual = 0;
+
+    for (Utilidades.ImportadorExcel.FilaImportada fila : filas) {
+
+        actual++;
+        progreso.accept(actual, total);
+
+        try {
+            boolean categoriaVacia = fila.categoria == null || fila.categoria.trim().isEmpty();
+            boolean proveedorVacio = fila.proveedor == null || fila.proveedor.trim().isEmpty();
+
+            if (categoriaVacia || proveedorVacio) {
+                r.omitidos++;
+                r.detalleOmitidos.append("- ").append(fila.codigo).append(": categoría y proveedor son obligatorios (vienen vacíos)\n");
+                Utilidades.LogUtil.info("Fila omitida (código=" + fila.codigo + "): categoría o proveedor vacíos");
+                continue;
+            }
+
+            // --- Categoría ---
+            String catNombre = fila.categoria.trim();
+            Integer idCategoria = categoriasPorNombre.get(catNombre.toUpperCase());
+            if (idCategoria == null) {
+                int idGenerado = categoriaDao.registrar(catNombre, idEmpresa);
+                if (idGenerado > 0) {
+                    idCategoria = idGenerado;
+                    categoriasPorNombre.put(catNombre.toUpperCase(), idGenerado);
+                    categoriasPorId.put(idGenerado, catNombre);
+                } else {
+                    Utilidades.LogUtil.info("No se pudo crear la categoría nueva: " + catNombre);
+                }
+            }
+
+            // --- Proveedor ---
+            String provNombre = fila.proveedor.trim();
+            Combo proveedorEncontrado = proveedoresPorNombre.get(provNombre.toUpperCase());
+            if (proveedorEncontrado == null) {
+                Proveedor nuevo = new Proveedor();
+                nuevo.setNombre(provNombre);
+                nuevo.setIdEmpresa(idEmpresa);
+                nuevo.setRuc("");
+                nuevo.setTelefono("");
+                nuevo.setDireccion("");
+
+                if (proveedorDao.RegistrarProveedor(nuevo)) {
+                    List<Proveedor> recargados = proveedorDao.ListarProveedorPorEmpresa(idEmpresa);
+                    if (recargados != null) {
+                        for (Proveedor p : recargados) {
+                            if (p.getNombre() != null && p.getNombre().trim().equalsIgnoreCase(provNombre)) {
+                                proveedorEncontrado = new Combo(p.getId(), p.getNombre());
+                                proveedoresPorNombre.put(provNombre.toUpperCase(), proveedorEncontrado);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    Utilidades.LogUtil.info("No se pudo crear el proveedor nuevo: " + provNombre);
+                }
+            }
+
+            if (idCategoria == null || proveedorEncontrado == null) {
+                r.omitidos++;
+                r.detalleOmitidos.append("- ").append(fila.codigo).append(": no se pudo crear o asignar la categoría/proveedor\n");
+                Utilidades.LogUtil.info("Fila omitida (código=" + fila.codigo + "): fallo al resolver categoría/proveedor");
+                continue;
+            }
+
+            Productos existente = existentesPorCodigo.get(fila.codigo.trim().toUpperCase());
+
+            if (existente != null) {
+
+                if (!hayDiferencias(existente, fila, idCategoria, proveedorEncontrado)) {
+                    r.sinCambios++;
                     continue;
                 }
-                existentesPorCodigo.put(p.getCodigo().trim().toUpperCase(), p);
+
+                Productos pro = new Productos();
+                pro.setId(existente.getId());
+                pro.setCodigo(fila.codigo.trim());
+                pro.setNombre(fila.descripcion.trim());
+                pro.setCategoria(categoriasPorId.getOrDefault(idCategoria, ""));
+                pro.setIdCategoria(idCategoria);
+                pro.setStock(fila.stock);
+                pro.setPrecio(fila.precioVenta);
+                pro.setPreciocompra(fila.precioCompra);
+                pro.setProveedor(proveedorEncontrado.getId());
+                pro.setProveedorPro(proveedorEncontrado.getNombre());
+                pro.setId_empresa(idEmpresa);
+                pro.setImagenUrl(existente.getImagenUrl());
+                pro.setIdCatalogoGlobal(existente.getIdCatalogoGlobal());
+
+                if (proDao.ModificarProductos(pro)) {
+                    r.actualizados++;
+                } else {
+                    r.omitidos++;
+                    r.detalleOmitidos.append("- ").append(fila.codigo).append(": error al actualizar\n");
+                    Utilidades.LogUtil.info("Fallo ModificarProductos para código=" + fila.codigo);
+                }
+
+            } else {
+
+                Productos pro = new Productos();
+                pro.setCodigo(fila.codigo.trim());
+                pro.setNombre(fila.descripcion.trim());
+                pro.setCategoria(categoriasPorId.getOrDefault(idCategoria, ""));
+                pro.setIdCategoria(idCategoria);
+                pro.setStock(fila.stock);
+                pro.setPrecio(fila.precioVenta);
+                pro.setPreciocompra(fila.precioCompra);
+                pro.setProveedor(proveedorEncontrado.getId());
+                pro.setProveedorPro(proveedorEncontrado.getNombre());
+                pro.setId_empresa(idEmpresa);
+
+                if (proDao.RegistrarProductos(pro)) {
+                    r.nuevos++;
+                } else {
+                    r.omitidos++;
+                    r.detalleOmitidos.append("- ").append(fila.codigo).append(": error al registrar\n");
+                    Utilidades.LogUtil.info("Fallo RegistrarProductos para código=" + fila.codigo);
+                }
             }
+
+        } catch (Exception exFila) {
+            r.omitidos++;
+            r.detalleOmitidos.append("- ").append(fila.codigo).append(": error inesperado, ver log\n");
+            Utilidades.LogUtil.error("Error procesando fila con código=" + fila.codigo, exFila);
+        }
+    }
+
+    return r;
+}
+private void ejecutarExportacion(File archivo) {
+
+    Window w = SwingUtilities.getWindowAncestor(this);
+    Frame padre = (w instanceof Frame) ? (Frame) w : null;
+
+    Utilidades.LoaderUpdateSystemPDV loader =
+            new Utilidades.LoaderUpdateSystemPDV(padre, "Exportando productos...");
+
+    btnImportarExcel.setEnabled(false);
+    btnExportarExcel.setEnabled(false);
+
+    // Solo se muestra si tarda más de 600 ms
+    javax.swing.Timer timerLoader = new javax.swing.Timer(600, e -> loader.setVisible(true));
+    timerLoader.setRepeats(false);
+
+    SwingWorker<Integer, Void> worker = new SwingWorker<Integer, Void>() {
+
+        @Override
+        protected Integer doInBackground() throws Exception {
+            List<Productos> productos = proDao.ListarProductos(idEmpresa);
+            if (productos == null || productos.isEmpty()) return 0;
+
+            Utilidades.ExportadorExcel.escribirProductos(archivo, productos);
+            return productos.size();
         }
 
-        int nuevos = 0, actualizados = 0, sinCambios = 0, omitidos = 0;
-        StringBuilder detalleOmitidos = new StringBuilder();
-
-        for (Utilidades.ImportadorExcel.FilaImportada fila : filas) {
+        @Override
+        protected void done() {
+            timerLoader.stop();
+            loader.dispose();
+            btnImportarExcel.setEnabled(true);
+            btnExportarExcel.setEnabled(true);
 
             try {
-                boolean categoriaVacia = fila.categoria == null || fila.categoria.trim().isEmpty();
-                boolean proveedorVacio = fila.proveedor == null || fila.proveedor.trim().isEmpty();
+                int total = get();
 
-                if (categoriaVacia || proveedorVacio) {
-                    omitidos++;
-                    detalleOmitidos.append("- ").append(fila.codigo).append(": categoría y proveedor son obligatorios (vienen vacíos)\n");
-                    Utilidades.LogUtil.info("Fila omitida (código=" + fila.codigo + "): categoría o proveedor vacíos");
-                    continue;
+                if (total == 0) {
+                    JOptionPane.showMessageDialog(PanelProductos.this,
+                            "No hay productos para exportar.",
+                            "Aviso", JOptionPane.INFORMATION_MESSAGE);
+                    return;
                 }
 
-                Integer idCategoria = resolverCategoria(fila.categoria);
-                Combo proveedorEncontrado = resolverProveedor(fila.proveedor);
+                JOptionPane.showMessageDialog(PanelProductos.this,
+                        "Reporte exportado correctamente (" + total + " productos):\n"
+                                + archivo.getAbsolutePath(),
+                        "Exportación completa", JOptionPane.INFORMATION_MESSAGE);
 
-                if (idCategoria == null || proveedorEncontrado == null) {
-                    omitidos++;
-                    detalleOmitidos.append("- ").append(fila.codigo).append(": no se pudo crear o asignar la categoría/proveedor\n");
-                    Utilidades.LogUtil.info("Fila omitida (código=" + fila.codigo + "): fallo al resolver categoría/proveedor");
-                    continue;
-                }
-
-                Productos existente = existentesPorCodigo.get(fila.codigo.trim().toUpperCase());
-
-                if (existente != null) {
-
-                    boolean hayCambios = hayDiferencias(existente, fila, idCategoria, proveedorEncontrado);
-                    if (!hayCambios) {
-                        sinCambios++;
-                        continue;
-                    }
-
-                    Productos pro = new Productos();
-                    pro.setId(existente.getId());
-                    pro.setCodigo(fila.codigo.trim());
-                    pro.setNombre(fila.descripcion.trim());
-                    pro.setCategoria(obtenerNombreCategoriaPorId(idCategoria));
-                    pro.setIdCategoria(idCategoria);
-                    pro.setStock(fila.stock);
-                    pro.setPrecio(fila.precioVenta);
-                    pro.setPreciocompra(fila.precioCompra);
-                    pro.setProveedor(proveedorEncontrado.getId());
-                    pro.setProveedorPro(proveedorEncontrado.getNombre());
-                    pro.setId_empresa(idEmpresa);
-                    pro.setImagenUrl(existente.getImagenUrl());
-                    pro.setIdCatalogoGlobal(existente.getIdCatalogoGlobal());
-
-                    if (proDao.ModificarProductos(pro)) {
-                        actualizados++;
-                    } else {
-                        omitidos++;
-                        detalleOmitidos.append("- ").append(fila.codigo).append(": error al actualizar\n");
-                        Utilidades.LogUtil.info("Fallo ModificarProductos para código=" + fila.codigo);
-                    }
-
-                } else {
-
-                    Productos pro = new Productos();
-                    pro.setCodigo(fila.codigo.trim());
-                    pro.setNombre(fila.descripcion.trim());
-                    pro.setCategoria(obtenerNombreCategoriaPorId(idCategoria));
-                    pro.setIdCategoria(idCategoria);
-                    pro.setStock(fila.stock);
-                    pro.setPrecio(fila.precioVenta);
-                    pro.setPreciocompra(fila.precioCompra);
-                    pro.setProveedor(proveedorEncontrado.getId());
-                    pro.setProveedorPro(proveedorEncontrado.getNombre());
-                    pro.setId_empresa(idEmpresa);
-
-                    if (proDao.RegistrarProductos(pro)) {
-                        nuevos++;
-                    } else {
-                        omitidos++;
-                        detalleOmitidos.append("- ").append(fila.codigo).append(": error al registrar\n");
-                        Utilidades.LogUtil.info("Fallo RegistrarProductos para código=" + fila.codigo);
-                    }
-                }
-
-            } catch (Exception exFila) {
-                omitidos++;
-                detalleOmitidos.append("- ").append(fila.codigo).append(": error inesperado, ver log\n");
-                Utilidades.LogUtil.error("Error procesando fila con código=" + fila.codigo, exFila);
+            } catch (Exception ex) {
+                Throwable causa = (ex.getCause() != null) ? ex.getCause() : ex;
+                Utilidades.LogUtil.error("Error al exportar a Excel", causa);
+                JOptionPane.showMessageDialog(PanelProductos.this,
+                        "Error al exportar a Excel:\n" + causa.getMessage(),
+                        "Error", JOptionPane.ERROR_MESSAGE);
             }
         }
+    };
 
+    timerLoader.start();
+    worker.execute();
+}
+private void mostrarResultadoImportacion(ResumenImportacion r) {
+
+    Window w = SwingUtilities.getWindowAncestor(this);
+    JDialog dialog = new JDialog(w, "Resultado de la importación", Dialog.ModalityType.APPLICATION_MODAL);
+    dialog.setLayout(new BorderLayout(10, 10));
+    dialog.getContentPane().setBackground(Color.WHITE);
+
+    // --- Resumen ---
+    JLabel lblResumen = new JLabel("<html><b>Importación completa.</b><br><br>"
+            + "Nuevos: " + r.nuevos + "<br>"
+            + "Actualizados: " + r.actualizados + "<br>"
+            + "Sin cambios: " + r.sinCambios + "<br>"
+            + "Omitidos: " + r.omitidos + "</html>");
+    lblResumen.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+    lblResumen.setBorder(new EmptyBorder(15, 20, 5, 20));
+    dialog.add(lblResumen, BorderLayout.NORTH);
+
+    JPanel panelBotones = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
+    panelBotones.setOpaque(false);
+
+    JButton btnAceptar = new JButton("Aceptar");
+    Estilos.estiloBotonAzul(btnAceptar);
+    btnAceptar.addActionListener(e -> dialog.dispose());
+
+    if (r.omitidos > 0) {
+
+        // --- Detalle en recuadro con scroll ---
+        String detalle = r.detalleOmitidos.toString();
+
+        JTextArea txtDetalle = new JTextArea(detalle);
+        txtDetalle.setEditable(false);
+        txtDetalle.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        txtDetalle.setCaretPosition(0);
+
+        JScrollPane scroll = new JScrollPane(txtDetalle);
+        scroll.setBorder(BorderFactory.createCompoundBorder(
+                new EmptyBorder(0, 20, 0, 20),
+                BorderFactory.createLineBorder(new Color(210, 214, 220))));
+
+        JLabel lblDetalle = new JLabel("Detalle de omitidos (revisa logs/vhao-pdv.log para más información):");
+        lblDetalle.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        lblDetalle.setBorder(new EmptyBorder(0, 20, 0, 20));
+
+        JPanel panelDetalle = new JPanel(new BorderLayout(0, 4));
+        panelDetalle.setOpaque(false);
+        panelDetalle.add(lblDetalle, BorderLayout.NORTH);
+        panelDetalle.add(scroll, BorderLayout.CENTER);
+        dialog.add(panelDetalle, BorderLayout.CENTER);
+
+        // --- Botón copiar ---
+        JButton btnCopiar = new JButton("📋 Copiar detalle");
+        btnCopiar.setToolTipText("Copiar la lista (código y motivo) para pegarla en Excel");
+        Estilos.estiloBotonAzul(btnCopiar);
+
+        btnCopiar.addActionListener(e -> {
+
+            // "- 7500: motivo"  ->  "7500<TAB>motivo"
+            StringBuilder sb = new StringBuilder("Código\tMotivo\n");
+            for (String linea : detalle.split("\n")) {
+                if (linea.trim().isEmpty()) continue;
+                String limpia = linea.startsWith("- ") ? linea.substring(2) : linea;
+                int i = limpia.indexOf(": ");
+                if (i > 0) {
+                    sb.append(limpia, 0, i).append('\t').append(limpia.substring(i + 2)).append('\n');
+                } else {
+                    sb.append(limpia).append('\n');
+                }
+            }
+
+            Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new java.awt.datatransfer.StringSelection(sb.toString()), null);
+
+            btnCopiar.setText("✔ Copiado");
+            javax.swing.Timer t = new javax.swing.Timer(1500, ev -> btnCopiar.setText("📋 Copiar detalle"));
+            t.setRepeats(false);
+            t.start();
+        });
+
+        panelBotones.add(btnCopiar);
+        dialog.setSize(620, 520);
+    } else {
+        dialog.setSize(360, 250);
+    }
+
+    panelBotones.add(btnAceptar);
+    dialog.add(panelBotones, BorderLayout.SOUTH);
+
+    dialog.getRootPane().setDefaultButton(btnAceptar);
+    dialog.setLocationRelativeTo(this);
+    dialog.setVisible(true);
+}
+private void ejecutarImportacion(File archivo, Map<String, Integer> mapeo) {
+
+    Window w = SwingUtilities.getWindowAncestor(this);
+    Frame padre = (w instanceof Frame) ? (Frame) w : null;
+
+    Utilidades.LoaderUpdateSystemPDV loader =
+            new Utilidades.LoaderUpdateSystemPDV(padre, "Importando productos...");
+
+    btnImportarExcel.setEnabled(false);
+    btnExportarExcel.setEnabled(false);
+
+    // Solo se muestra si tarda más de 600 ms
+    javax.swing.Timer timerLoader = new javax.swing.Timer(600, e -> loader.setVisible(true));
+    timerLoader.setRepeats(false);
+
+    SwingWorker<ResumenImportacion, int[]> worker = new SwingWorker<ResumenImportacion, int[]>() {
+
+        @Override
+        protected ResumenImportacion doInBackground() throws Exception {
+            List<Utilidades.ImportadorExcel.FilaImportada> filas =
+                    Utilidades.ImportadorExcel.leerFilas(archivo, mapeo);
+            return procesarImportacion(filas, (actual, total) -> publish(new int[]{actual, total}));
+        }
+
+        @Override
+        protected void process(List<int[]> chunks) {
+            int[] ultimo = chunks.get(chunks.size() - 1);
+            loader.setProgresoConteo(ultimo[0], ultimo[1]);
+        }
+
+        @Override
+protected void done() {
+    timerLoader.stop();
+    loader.dispose();
+    btnImportarExcel.setEnabled(true);
+    btnExportarExcel.setEnabled(true);
+
+    try {
+        ResumenImportacion r = get();
+
+        llenarCategorias();
+        llenarProveedor();
         ListarProductos();
         notificarCambioDeProductos();
 
-        String resumen = "Importación completa.\n\n"
-                + "Nuevos: " + nuevos + "\n"
-                + "Actualizados: " + actualizados + "\n"
-                + "Sin cambios: " + sinCambios + "\n"
-                + "Omitidos: " + omitidos;
+        mostrarResultadoImportacion(r);
 
-        if (omitidos > 0) {
-            resumen += "\n\nDetalle:\n" + detalleOmitidos + "\nRevisa logs/vhao-pdv.log para más información.";
-        }
-
-        JOptionPane.showMessageDialog(this, resumen, "Resultado de la importación", JOptionPane.INFORMATION_MESSAGE);
+    } catch (Exception ex) {
+        Throwable causa = (ex.getCause() != null) ? ex.getCause() : ex;
+        Utilidades.LogUtil.error("Error al procesar el archivo de importación", causa);
+        JOptionPane.showMessageDialog(PanelProductos.this,
+                "Error al procesar la importación:\n" + causa.getClass().getSimpleName()
+                        + (causa.getMessage() != null ? ": " + causa.getMessage() : " (sin mensaje)"),
+                "Error", JOptionPane.ERROR_MESSAGE);
     }
+}
+    };
 
+    timerLoader.start();
+    worker.execute();
+}
     // ============================================================
     // IMPORTAR: COMPARAR SI HAY CAMBIOS REALES
     // ============================================================
@@ -965,10 +1230,12 @@ private void cargarProductoEnFormulario(int filaReal) {
         });
 
         // --- Exportar ---
-        btnExportarExcel.addActionListener(e -> {
-            List<Productos> productos = proDao.ListarProductos(idEmpresa);
-            Utilidades.ExportadorExcel.exportarProductos(this, productos);
-        });
+        // --- Exportar ---
+btnExportarExcel.addActionListener(e -> {
+    File archivo = Utilidades.ExportadorExcel.pedirArchivo(this);
+    if (archivo == null) return;   // canceló
+    ejecutarExportacion(archivo);
+});
 
         // --- Importar ---
         btnImportarExcel.addActionListener(e -> {
@@ -987,23 +1254,22 @@ private void cargarProductoEnFormulario(int filaReal) {
             File archivo = selector.getSelectedFile();
 
             try {
-                List<String> encabezados = Utilidades.ImportadorExcel.leerEncabezados(archivo);
+            List<String> encabezados = Utilidades.ImportadorExcel.leerEncabezados(archivo);
 
-                Map<String, Integer> mapeo = DialogoMapeoColumnasImportarExcel.mostrar(
-                        SwingUtilities.getWindowAncestor(this), encabezados);
+            Map<String, Integer> mapeo = DialogoMapeoColumnasImportarExcel.mostrar(
+                    SwingUtilities.getWindowAncestor(this), encabezados);
 
-                if (mapeo == null) return;
+            if (mapeo == null) return;
 
-                List<Utilidades.ImportadorExcel.FilaImportada> filas = Utilidades.ImportadorExcel.leerFilas(archivo, mapeo);
-                procesarImportacion(filas);
+            ejecutarImportacion(archivo, mapeo);
 
-            } catch (Exception ex) {
-                Utilidades.LogUtil.error("Error al leer o procesar el archivo de importación", ex);
-                JOptionPane.showMessageDialog(this,
-                        "Error al procesar la importación:\n" + ex.getClass().getSimpleName()
-                                + (ex.getMessage() != null ? ": " + ex.getMessage() : " (sin mensaje)"),
-                        "Error", JOptionPane.ERROR_MESSAGE);
-            }
+        } catch (Exception ex) {
+            Utilidades.LogUtil.error("Error al leer los encabezados del archivo", ex);
+            JOptionPane.showMessageDialog(this,
+                    "Error al procesar la importación:\n" + ex.getClass().getSimpleName()
+                            + (ex.getMessage() != null ? ": " + ex.getMessage() : " (sin mensaje)"),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+        }
         });
 
         // --- Validar código duplicado ---
